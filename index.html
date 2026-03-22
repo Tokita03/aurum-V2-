@@ -410,8 +410,22 @@ async function logout() {
 // INIT APP
 // ══════════════════════════════════════
 async function initApp(user) {
-  // Récupère le profil
-  const { data: profile } = await sb.from('profiles').select('*').eq('id', user.id).single();
+  // Récupère le profil (retry si pas encore créé par le trigger)
+  let profile = null;
+  for (let i = 0; i < 5; i++) {
+    const { data } = await sb.from('profiles').select('*').eq('id', user.id).single();
+    if (data) { profile = data; break; }
+    await new Promise(r => setTimeout(r, 600));
+  }
+  // Fallback si le trigger n'a pas encore créé le profil
+  if (!profile) {
+    const username = user.user_metadata?.username || user.email.split('@')[0];
+    const avatar = username[0].toUpperCase();
+    const { data } = await sb.from('profiles')
+      .upsert({ id: user.id, username, avatar, status: 'online' })
+      .select().single();
+    profile = data;
+  }
   ME = profile || { id: user.id, username: user.email.split('@')[0], avatar: user.email[0].toUpperCase(), status: 'online' };
 
   document.getElementById('auth-screen').style.display = 'none';
@@ -764,9 +778,15 @@ async function sendFriendRequest() {
     return;
   }
 
-  const { error } = await sb.from('friendships').insert({ sender_id: ME.id, receiver_id: selectedUser.id });
+  const { data: inserted, error } = await sb.from('friendships')
+    .insert({ sender_id: ME.id, receiver_id: selectedUser.id })
+    .select();
   btn.disabled = false;
-  if (error) { toast('Erreur : ' + error.message); return; }
+  if (error) {
+    console.error('Friendship insert error:', error);
+    toast('Erreur : ' + (error.message || error.details || 'Vérifiez Supabase'));
+    return;
+  }
   toast(`✦ Demande envoyée à ${selectedUser.username}`);
   closeModal();
 }
@@ -815,10 +835,24 @@ document.addEventListener('click', e => {
 // ══════════════════════════════════════
 // SUPABASE AUTH LISTENER
 // ══════════════════════════════════════
+let appInitialized = false;
+
 sb.auth.onAuthStateChange(async (event, session) => {
-  if (session?.user) {
-    await initApp(session.user);
-  } else {
+  // Nettoie le token dans l'URL après confirmation email
+  if (window.location.hash.includes('access_token')) {
+    window.history.replaceState({}, document.title, window.location.pathname);
+  }
+
+  if ((event === 'SIGNED_IN' || event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') && session?.user) {
+    if (!appInitialized) {
+      appInitialized = true;
+      await initApp(session.user);
+    }
+    return;
+  }
+
+  if (event === 'SIGNED_OUT') {
+    appInitialized = false;
     document.getElementById('auth-screen').style.display = 'flex';
     document.getElementById('app').style.display = 'none';
   }
