@@ -849,15 +849,23 @@ document.addEventListener('click', e => {
 // ══════════════════════════════════════
 let appInitialized = false;
 
+// On récupère la session existante au chargement
+sb.auth.getSession().then(async ({ data: { session } }) => {
+  if (session?.user) {
+    appInitialized = true;
+    await initApp(session.user);
+  }
+});
+
+// On écoute uniquement les vrais changements
 sb.auth.onAuthStateChange(async (event, session) => {
   console.log('[Auth event]', event, session?.user?.email);
 
-  // Nettoie le token dans l'URL après confirmation email
   if (window.location.hash.includes('access_token')) {
     window.history.replaceState({}, document.title, window.location.pathname);
   }
 
-  if (session?.user && !appInitialized && event !== 'SIGNED_OUT') {
+  if (event === 'SIGNED_IN' && session?.user && !appInitialized) {
     appInitialized = true;
     await initApp(session.user);
     return;
